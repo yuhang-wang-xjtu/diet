@@ -2,28 +2,16 @@ package cn.qingheng.app
 
 import java.net.URI
 
-data class GitHubRepo(val owner: String, val name: String) {
-    val slug get() = "$owner/$name"
-    val page get() = "https://github.com/$slug/releases/latest"
-    val api get() = "https://api.github.com/repos/$slug/releases/latest"
+object UpdateSource {
+    const val PAGE = "https://whalestuff.site/qingheng/releases/"
+    const val MANIFEST = "${PAGE}latest.json"
     fun ownsAsset(url: String): Boolean = try {
         val u = URI(url)
-        u.scheme == "https" && u.host == "github.com" && u.userInfo == null && u.port == -1 && u.fragment == null &&
-            u.path.startsWith("/$slug/releases/download/", ignoreCase = true) && u.path.endsWith(".apk", ignoreCase = true) && u.path.split('/').none { it == "." || it == ".." }
+        u.scheme == "https" && u.host == "whalestuff.site" && u.userInfo == null && u.port == -1 && u.fragment == null && u.query == null &&
+            Regex("/qingheng/releases/([0-9]+(?:\\.[0-9]+){0,3})/qingheng-\\1\\.apk").matches(u.path)
     } catch (_: Exception) { false }
-    companion object {
-        const val DEFAULT_SLUG = "yuhang-wang-xjtu/diet"
-        fun parse(raw: String): GitHubRepo? {
-            val value = raw.trim().trimEnd('/').removeSuffix(".git")
-            val slug = if (value.startsWith("https://github.com/", ignoreCase = true)) value.substring(19) else value
-            val parts = slug.split('/')
-            if (parts.size != 2 || !Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})").matches(parts[0]) ||
-                !Regex("[A-Za-z0-9_.-]{1,100}").matches(parts[1]) || parts[1] in listOf(".", "..")) return null
-            return GitHubRepo(parts[0], parts[1])
-        }
-    }
 }
-data class ReleaseApk(val name: String, val url: String, val size: Long, val digest: String?)
+data class ReleaseApk(val name: String, val url: String, val size: Long, val digest: String)
 object UpdatePolicy {
     const val MAX_APK = 200L * 1024 * 1024
     fun compareVersions(candidate: String, current: String): Int? {
@@ -39,8 +27,8 @@ object UpdatePolicy {
         }
         return 0
     }
-    fun validAsset(repo: GitHubRepo, apk: ReleaseApk) = apk.name.endsWith(".apk", true) &&
-        apk.size in 1..MAX_APK && repo.ownsAsset(apk.url) && (apk.digest == null || Regex("sha256:[a-fA-F0-9]{64}").matches(apk.digest))
+    fun validAsset(apk: ReleaseApk) = apk.name.endsWith(".apk", true) &&
+        apk.size in 1..MAX_APK && UpdateSource.ownsAsset(apk.url) && Regex("sha256:[a-fA-F0-9]{64}").matches(apk.digest)
     fun packageProblem(packageName: String, expected: String, version: Long, installed: Long, minSdk: Int, sdk: Int,
         signers: Set<String>, installedSigners: Set<String>): String? = when {
         packageName != expected -> "安装包不是轻衡，已阻止安装"

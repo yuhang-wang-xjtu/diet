@@ -7,6 +7,8 @@ getent passwd qingheng >/dev/null || useradd --system --home-dir /var/lib/qinghe
 install -d -m 755 /opt/qingheng
 install -d -o qingheng -g qingheng -m 700 /var/lib/qingheng
 install -m 644 app.py /opt/qingheng/app.py
+install -m 644 publish_release.py /opt/qingheng/publish_release.py
+install -d -m 755 /var/www/qingheng/releases
 install -m 644 qingheng.service /etc/systemd/system/qingheng.service
 install -m 644 nginx-location.conf /etc/nginx/snippets/qingheng-location.conf
 backup="$site.qingheng-$(date +%Y%m%d%H%M%S)"

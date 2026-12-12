@@ -19,7 +19,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
 
-class AppUpdates(private val activity: ComponentActivity, private val changed: () -> Unit) {
+class AppUpdates(private val activity: ComponentActivity) {
     private data class VerifiedApk(val file: File, val code: Long)
     private val prefs = activity.getSharedPreferences("updates", Context.MODE_PRIVATE)
     private val manager = activity.getSystemService(DownloadManager::class.java)
@@ -27,8 +27,13 @@ class AppUpdates(private val activity: ComponentActivity, private val changed: (
     private var job: Job? = null
     private var label: TextView? = null
     private var foreground = false
-    private var message = "点击检查GitHub上的最新正式版"
-    val repo get() = GitHubRepo.parse(prefs.getString("repo", GitHubRepo.DEFAULT_SLUG) ?: "")
+    private var message = "点击检查服务器上的最新正式版"
+    init {
+        if (!prefs.getBoolean("server_source", false)) {
+            clearDownload()
+            prefs.edit().remove("repo").putBoolean("server_source", true).apply()
+        }
+    }
     @Suppress("DEPRECATION")
     private fun installed() = activity.packageManager.getPackageInfo(activity.packageName, signingFlags())
     val version get() = installed().versionName ?: "未知"
@@ -48,69 +53,43 @@ class AppUpdates(private val activity: ComponentActivity, private val changed: (
     }
     fun pause() { foreground = false; job?.cancel() }
     fun close() { scope.cancel(); label = null }
-    fun configure() {
-        val field = EditText(activity).apply { hint = "https://github.com/用户名/仓库名"; setText(repo?.slug ?: ""); setSingleLine(true) }
-        val box = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL; val p = (24 * resources.displayMetrics.density).toInt(); setPadding(p, p / 2, p, p / 2)
-            addView(TextView(activity).apply { text = "填写发布轻衡APK的公开GitHub仓库。留空可清除。更换仓库会取消当前更新下载，不影响记录数据。" }); addView(field)
-        }
-        val dialog = AlertDialog.Builder(activity).setTitle("GitHub更新源").setView(box).setNegativeButton("取消", null).setPositiveButton("保存", null).create()
-        dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val raw = field.text.toString().trim(); val value = GitHubRepo.parse(raw)
-            if (raw.isNotEmpty() && value == null) field.error = "请填公开GitHub仓库地址或 owner/repo"
-            else {
-                job?.cancel(); clearDownload()
-                prefs.edit().putString("repo", value?.slug ?: "").apply()
-                status(if (value == null) "尚未配置GitHub更新源" else "更新源已保存，点击检查更新")
-                dialog.dismiss(); changed()
-            }
-        } }; dialog.show(); FormKeyboard(box) { dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick() }
-    }
     fun check() {
-        val source = repo ?: run { configure(); return }
         if (prefs.getLong("download_id", -1) > 0) { monitor(showReady = true); return }
         job?.cancel()
         job = scope.launch {
-            status("正在检查 ${source.slug} 的最新正式版…")
+            status("正在检查 whalestuff.site 的最新正式版…")
             try {
-                val release = withContext(Dispatchers.IO) { latest(source) }
+                val release = withContext(Dispatchers.IO) { latest() }
                 ensureActive()
-                if (release.optBoolean("draft") || release.optBoolean("prerelease")) error("最新条目不是正式发布版")
-                val tag = release.getString("tag_name")
-                val comparison = UpdatePolicy.compareVersions(tag, version) ?: error("版本标签须使用 v1.8.0 或 1.8 这样的数字格式")
-                if (comparison <= 0) { status("当前版本 $version；GitHub最新正式版 $tag，无需更新"); return@launch }
-                val assets = release.optJSONArray("assets")
-                val apks = (0 until (assets?.length() ?: 0)).mapNotNull { i ->
-                    val a = assets!!.getJSONObject(i)
-                    val digest = a.optString("digest").takeIf { it.isNotBlank() && it != "null" }
-                    ReleaseApk(a.optString("name"), a.optString("browser_download_url"), a.optLong("size"), digest)
-                        .takeIf { a.optString("state") == "uploaded" && UpdatePolicy.validAsset(source, it) }
-                }
+                val tag = release.getString("version")
+                UpdatePolicy.compareVersions(tag, version) ?: error("服务器版本号格式无效")
+                val releaseCode = release.getLong("version_code")
+                if (releaseCode <= code(installed())) { status("当前版本 $version；服务器最新正式版 $tag，无需更新"); return@launch }
+                val a = release.getJSONObject("apk")
+                val apk = ReleaseApk(a.getString("name"), a.getString("url"), a.getLong("size"), "sha256:${a.getString("sha256")}")
+                check(UpdatePolicy.validAsset(apk)) { "服务器安装包地址或SHA-256信息无效" }
                 status("发现新版本 $tag，当前 $version")
                 AlertDialog.Builder(activity).setTitle("轻衡 $tag")
-                    .setMessage(release.optString("body").take(4000).ifBlank { "此版本没有发布说明。" } + if (apks.isEmpty()) "\n\n没有可用的APK附件，请查看Release页面。" else "\n\n下载后核对包名、版本、签名，再交给系统确认安装。")
-                    .setPositiveButton(if (apks.isEmpty()) "查看Release" else "下载更新") { _, _ ->
-                        if (apks.isEmpty()) openRelease() else if (apks.size == 1) download(apks.first()) else {
-                            AlertDialog.Builder(activity).setTitle("选择适合手机的APK").setItems(apks.map { "${it.name}（${DecimalText.display(it.size / 1024 / 1024.0)} MB）" }.toTypedArray()) { _, index -> download(apks[index]) }.setNegativeButton("取消", null).show()
-                        }
-                    }.setNeutralButton("Release页面") { _, _ -> openRelease() }.setNegativeButton("稍后", null).show()
+                    .setMessage(release.optString("notes").take(4000).ifBlank { "此版本没有更新说明。" } + "\n\n安装包 ${DecimalText.display(apk.size / 1024 / 1024.0)} MB。下载后校验SHA-256、包名、版本和签名，再交给系统确认安装。")
+                    .setPositiveButton("下载更新") { _, _ -> download(apk, releaseCode) }
+                    .setNeutralButton("版本发布页") { _, _ -> openRelease() }.setNegativeButton("稍后", null).show()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { status("检查失败：${e.message ?: "请检查网络后重试"}") }
         }
     }
-    private fun latest(source: GitHubRepo): JSONObject {
-        val connection = URL(source.api).openConnection() as HttpURLConnection
+    private fun latest(): JSONObject {
+        val connection = URL(UpdateSource.MANIFEST).openConnection() as HttpURLConnection
         try {
             connection.connectTimeout = 15000; connection.readTimeout = 15000; connection.instanceFollowRedirects = false
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
-            connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            connection.useCaches = false
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("Cache-Control", "no-cache")
             connection.setRequestProperty("User-Agent", "Qingheng-Android")
             when (connection.responseCode) {
                 200 -> Unit
-                404 -> error("仓库不存在、不是公开仓库，或尚未发布正式Release")
-                403, 429 -> error("GitHub访问受限或请求过于频繁，请稍后再试")
-                301, 302, 307, 308 -> error("仓库地址已重定向，请更新仓库配置")
-                else -> error("GitHub返回HTTP ${connection.responseCode}")
+                404 -> error("服务器尚未发布正式版本")
+                403, 429 -> error("服务器访问受限或请求过于频繁，请稍后再试")
+                else -> error("更新服务器返回HTTP ${connection.responseCode}")
             }
             val bytes = connection.inputStream.use { input ->
                 val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
@@ -119,18 +98,16 @@ class AppUpdates(private val activity: ComponentActivity, private val changed: (
                 }
                 output.toByteArray()
             }
-            check(bytes.size <= 2 * 1024 * 1024) { "Release响应过大，请在浏览器查看" }
+            check(bytes.size <= 2 * 1024 * 1024) { "更新说明过大，请在浏览器查看" }
             return JSONObject(bytes.toString(Charsets.UTF_8))
         } finally { connection.disconnect() }
     }
     fun openRelease() {
-        val source = repo ?: run { configure(); return }
-        try { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(source.page))) }
+        try { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(UpdateSource.PAGE))) }
         catch (_: ActivityNotFoundException) { status("设备没有可用浏览器") }
     }
-    private fun download(apk: ReleaseApk) {
-        val source = repo ?: return
-        if (!UpdatePolicy.validAsset(source, apk)) { status("APK下载地址或元数据无效"); return }
+    private fun download(apk: ReleaseApk, releaseCode: Long) {
+        if (!UpdatePolicy.validAsset(apk)) { status("APK下载地址或元数据无效"); return }
         try {
             clearDownload()
             val name = "qingheng-${System.currentTimeMillis()}.apk"
@@ -141,7 +118,7 @@ class AppUpdates(private val activity: ComponentActivity, private val changed: (
                 .setMimeType("application/vnd.android.package-archive").setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 .setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, "updates/$name")
             val id = manager.enqueue(request)
-            prefs.edit().putLong("download_id", id).putString("file", name).putLong("size", apk.size).putString("digest", apk.digest).putBoolean("installer_launched", false).apply()
+            prefs.edit().putLong("download_id", id).putString("file", name).putLong("size", apk.size).putString("digest", apk.digest).putLong("release_code", releaseCode).putBoolean("installer_launched", false).apply()
             monitor()
         } catch (e: Exception) { status("无法开始下载：${e.message ?: "请检查下载管理器及存储空间"}") }
     }
@@ -155,7 +132,7 @@ class AppUpdates(private val activity: ComponentActivity, private val changed: (
         val id = prefs.getLong("download_id", -1)
         if (id > 0) try { manager.remove(id) } catch (_: Exception) { }
         prefs.getString("file", null)?.takeIf { Regex("qingheng-[0-9]+\\.apk").matches(it) }?.let { File(activity.cacheDir, "updates/$it").delete() }
-        prefs.edit().remove("download_id").remove("file").remove("size").remove("digest").remove("target_code").remove("installer_launched").remove("install_permission_pending").apply()
+        prefs.edit().remove("download_id").remove("file").remove("size").remove("digest").remove("release_code").remove("target_code").remove("installer_launched").remove("install_permission_pending").apply()
     }
     private fun monitor(showReady: Boolean = false) {
         if (job?.isActive == true) return
@@ -216,6 +193,7 @@ class AppUpdates(private val activity: ComponentActivity, private val changed: (
             check(expected.equals("sha256:$actual", true)) { "APK的SHA-256校验失败，已阻止安装" }
         }
         val apk = activity.packageManager.getPackageArchiveInfo(file.absolutePath, signingFlags()) ?: error("不是有效的Android安装包")
+        check(code(apk) == prefs.getLong("release_code", -1)) { "安装包版本与服务器发布信息不一致" }
         val current = installed()
         UpdatePolicy.packageProblem(apk.packageName, activity.packageName, code(apk), code(current), apk.applicationInfo?.minSdkVersion ?: Int.MAX_VALUE,
             Build.VERSION.SDK_INT, signers(apk), signers(current))?.let { error(it) }

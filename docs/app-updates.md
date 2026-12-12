@@ -1,33 +1,40 @@
-# GitHub应用更新
+# 服务器应用更新
 
 ## 使用
 
-默认更新源为[yuhang-wang-xjtu/diet](https://github.com/yuhang-wang-xjtu/diet)。设置 → 应用更新可修改公开仓库URL或`owner/repo`。保存空白可禁用更新源，取消当前更新下载，不影响健康记录。
+正式版和小版本统一在[轻衡版本发布页](https://whalestuff.site/qingheng/releases/)提供，包含安装包、SHA-256 文件、更新说明和历史版本。源码继续同步到 GitHub，今后的更新分发不依赖 GitHub Releases。
 
-点“检查更新 · GitHub”请求`https://api.github.com/repos/{owner}/{repo}/releases/latest`，只接受最新正式版；比较数字版本标签（例如`v0.1.8`、`0.1.8`）与已安装版本。0.1.10正确高于0.1.9，0.1.7.0等于0.1.7；不能识别的版本格式显示错误。没有正式Release、私有/不存在的仓库、限流、连接超时和仓库重定向分别提示。不会将源码压缩包视作APK。
+0.1.16 及更早版本仍使用旧更新源，需要从上述页面下载一次新版并直接覆盖安装；不要先卸载，以保留已有记录。0.1.17 起无需配置更新源，在“设置 → 应用更新”点“检查更新”即可从 whalestuff.site 检查和下载新版。
 
-发现更新后展示发布说明。一个可用APK可直接下载；多个APK由用户选择符合设备的附件。只接受配置仓库的GitHub HTTPS Release附件，大小在1–200MiB，若有digest必须为完整SHA-256。没有可用APK时可打开Release页面。
+应用请求 `https://whalestuff.site/qingheng/releases/latest.json`，使用递增的 Android versionCode 判断是否可更新，展示更新说明与安装包大小。仅接受该服务器版本目录内的 HTTPS APK 地址，大小为 1–200 MiB，必须带完整 SHA-256。
 
-用户点击下载后交给系统DownloadManager，可在后台继续；返回应用查询状态，下载失败可“清除更新下载 / 重试”。不会从后台弹出安装器。完成后复制到应用私有缓存，再检查实际大小、GitHub提供的SHA-256（如有）、包名`cn.qingheng.app`、严格递增versionCode、最低Android版本、与已安装包完全相同的当前签名集合。签名轮换当前不支持。
+下载交给系统 DownloadManager，在后台可继续；返回应用可查看状态，失败后可清除并重试。下载完成后检查实际大小、SHA-256、包名 `cn.qingheng.app`、与发布信息一致且高于当前版本的 versionCode、最低 Android 版本，以及与当前应用一致的签名。通过后使用 FileProvider 交给系统安装器。安装需要允许轻衡“安装未知应用”，并由用户最终确认；不支持静默安装或签名轮换。
 
-通过后请求系统安装，使用FileProvider仅授权读取私有更新APK。Android要求允许轻衡“安装未知应用”，安装器最终仍由用户确认，不能静默覆盖安装。取消后可点“下载状态 / 安装更新”重试；允许安装权限返回后继续。升级成功首次启动清除该次下载；健康数据库和设置保留。不要先卸载旧版。
+检查失败不影响本机记录。不会定期在后台检查更新。升级成功后清除该次更新下载，不修改健康数据、菜品、图片和饮食云连接。
 
-## 如何发布可更新的版本
+## 发布新版本
 
-每次完成应用更新，都同步源码并发布包含 APK 和 SHA-256 文件的正式 Release，设为最新版本，供应用内检查更新使用。
+1. 递增 `app/build.gradle.kts` 中的 versionName 和 versionCode。当前为 **0.1.17 / 20**。沿用既有签名构建完整 APK，保留覆盖安装能力；密钥不能提交到公开仓库。
+2. 在 `docs/releases/` 编写只包含用户可见变化的更新说明。提交修改并同步 GitHub 源码。
+3. 使用 Android SDK 的 aapt、apksigner 和已有 SSH 登录权限发布：
 
-1. 使用公开GitHub仓库，创建正式Release，标签如`v0.1.8`，不要标成Draft或Pre-release。
-2. 当前源码为0.1.16 / versionCode 19。版本名按0.x递增，同时保证Android内部versionCode严格增加。此前开发版使用1.x名称，需手动下载0.x版本覆盖一次；内部版本号递增且签名一致，记录仍可保留。
-3. 构建完整可独立安装的APK，作为Release附件上传，例如`qingheng-0.1.8.apk`。本项目未拆分ABI，APK为完整安装包。仅上传源码不会提供更新。
-4. 所有版本必须使用相同Android签名密钥。0.1.7附件为debug构建，后续包需沿用相同签名才能覆盖安装。签名密钥及密码不能提交到公开仓库。
-5. 在轻衡中填写该仓库后检查更新。新包仍需高于当前安装版本，不能用当前同版本APK演示升级。
+   ```powershell
+   python scripts/publish-release.py --apk app/build/outputs/apk/debug/app-debug.apk --notes docs/releases/0.1.17.md --ssh-key <SSH私钥路径>
+   ```
 
-当前不支持私有仓库Token、镜像下载、静默安装、定时后台检查或应用商店更新。GitHub在部分网络下可能无法连接，会显示错误并保留已有健康记录。
+   设置好 JAVA_HOME 和 ANDROID_HOME；默认使用 build-tools 35.0.0，也可用 `--build-tools` 指定目录。已配置 SSH 默认密钥时可省略 `--ssh-key`。
+
+4. 脚本读取 APK 中实际版本，验证包名和原签名，确认源码已同步 GitHub，生成安装包元数据及 SHA-256 文件后通过 SSH 上传。服务器禁止覆盖旧版本，要求版本号及 versionCode 同时增加；完整版本目录就绪后，最后原子替换 `latest.json`，避免手机发现尚未上传完整的新版。
+5. 确认发布页、latest.json、APK 下载及校验文件可通过 HTTPS 访问。只需构建一次必要的安装包，不做例行全量测试和重复构建。
+
+版本目录形如 `/qingheng/releases/0.1.17/`，内有 `index.html`、`manifest.json`、`qingheng-0.1.17.apk` 和 `.apk.sha256`。历史版本继续保留。
+
+服务器发布脚本在 `server/publish_release.py`，部署到 `/opt/qingheng/publish_release.py`；公开文件存放于 `/var/www/qingheng/releases/`，由 Nginx 直接提供，不需要饮食访问凭证。安装包与更新说明均为公开内容，饮食数据和照片仍通过原有私有 API 访问。
+
+## 更新清单
+
+latest.json 和各版本的 manifest.json 使用相同结构，包含 version、version_code、package_name、published_at、notes、source_commit、certificate_sha256，以及 apk 对象中的 name、url、size 和 sha256。sha256 为64位十六进制文本，size 为字节数，notes 为纯文本。客户端使用 version_code 判断升级，以实际安装包验证版本和签名。
 
 ## 数据与权限
 
-INTERNET用于主动检查和下载更新，以及用户连接后同步饮食与本次照片；更新请求中，GitHub及其下载服务接收常规网络请求信息；不发送饮食、体重、步数或数据库。检查请求不含账号Token。安装需要REQUEST_INSTALL_PACKAGES及系统安装授权；下载至应用目录，不请求共享存储权限。未点击更新不会定期联网检查。
-
-正式发布版本及附件见[GitHub Releases](https://github.com/yuhang-wang-xjtu/diet/releases)。
-
-依据：[GitHub最新Release API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)、[Android安装来源授权](https://developer.android.com/reference/android/content/pm/PackageManager#canRequestPackageInstalls())、[Android安全分享文件](https://developer.android.com/training/secure-file-sharing)。
+更新检查和下载仅向 whalestuff.site 发起普通 HTTPS 请求，不携带饮食云凭证或上传健康记录。饮食与本次照片仅在用户连接饮食云同步后通过私有 API 同步。下载使用应用目录，不请求共享存储权限；安装使用 REQUEST_INSTALL_PACKAGES 及系统安装授权。

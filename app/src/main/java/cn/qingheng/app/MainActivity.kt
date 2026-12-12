@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
-    private val appUpdates by lazy { AppUpdates(this) { render() } }
+    private val appUpdates by lazy { AppUpdates(this) }
     private val foodCloud by lazy { CloudSync(this, store) { if (isForeground) render() } }
     private val baseline get() = if (prefs.contains("baseline")) prefs.getFloat("baseline", 0f).toDouble() else null
     private val automatic get() = prefs.getBoolean("automatic_body", false)
@@ -551,14 +551,13 @@ class MainActivity : ComponentActivity() {
         data.addView(button("导出全部记录 · CSV") { startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "text/csv"; putExtra(Intent.EXTRA_TITLE, "轻衡-${LocalDate.now()}.csv") }, 12) })
         data.addView(button("图标素材与许可") { FoodIconPicker.credits(this) })
         val updates = card(); updates.addView(text("应用更新", 19f, bold = true)); space(updates, 8)
-        updates.addView(text("当前版本 ${appUpdates.version}\n更新源：${appUpdates.repo?.slug ?: "尚未配置GitHub仓库"}", 13f, muted))
+        updates.addView(text("当前版本 ${appUpdates.version}\n更新源：whalestuff.site", 13f, muted))
         val updateStatus = text("", 13f, green); updates.addView(updateStatus); appUpdates.bind(updateStatus)
-        updates.addView(button("检查更新 · GitHub", true) { appUpdates.check() })
+        updates.addView(button("检查更新", true) { appUpdates.check() })
         updates.addView(button("下载状态 / 安装更新") { appUpdates.continueUpdate() })
-        updates.addView(button("配置GitHub更新源") { appUpdates.configure() })
-        updates.addView(button("查看最新Release") { appUpdates.openRelease() })
+        updates.addView(button("查看版本发布页") { appUpdates.openRelease() })
         updates.addView(button("清除更新下载 / 重试") { appUpdates.cancelDownload() })
-        updates.addView(text("读取最新正式Release，下载APK后交给系统确认安装。需使用相同签名、递增版本号发布才能覆盖更新。", 11f, muted))
+        updates.addView(text("从服务器下载正式版，校验后由系统确认安装；覆盖更新保留已有记录。", 11f, muted))
         body.addView(text("轻衡 ${appUpdates.version}  ·  热量与营养数值为估算，仅用于个人记录。", 12f, muted))
     }
     private fun stepsCard(entries: List<Entry>) {
