@@ -5,7 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-class Store(context: Context) : SQLiteOpenHelper(context, "qingheng.db", null, 8) {
+class Store(context: Context) : SQLiteOpenHelper(context, "qingheng.db", null, 9) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, kcal REAL NOT NULL, minutes INTEGER NOT NULL, protein REAL, carbs REAL, fat REAL, meal TEXT NOT NULL DEFAULT 'unspecified', sodium REAL, details TEXT NOT NULL DEFAULT '', exercise_rate REAL, exercise_rate_kind TEXT NOT NULL DEFAULT 'ACTIVE', overlap_steps INTEGER NOT NULL DEFAULT 0)")
         db.execSQL("CREATE INDEX entries_date ON entries(date)")
@@ -16,6 +16,7 @@ class Store(context: Context) : SQLiteOpenHelper(context, "qingheng.db", null, 8
         createProfiles(db)
         createPhoneSteps(db)
         db.execSQL("ALTER TABLE entries ADD COLUMN food_portion TEXT NOT NULL DEFAULT ''")
+        createCloud(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old < 7) createPhoneSteps(db)
@@ -37,6 +38,17 @@ class Store(context: Context) : SQLiteOpenHelper(context, "qingheng.db", null, 8
             createExerciseTables(db)
         }
         if (old < 8) db.execSQL("ALTER TABLE entries ADD COLUMN food_portion TEXT NOT NULL DEFAULT ''")
+        if (old < 9) createCloud(db)
+    }
+    private fun createCloud(db: SQLiteDatabase) {
+        listOf("photo TEXT NOT NULL DEFAULT ''", "cloud_id TEXT NOT NULL DEFAULT ''", "cloud_revision INTEGER NOT NULL DEFAULT 0",
+            "cloud_generation INTEGER NOT NULL DEFAULT 0", "cloud_dirty INTEGER NOT NULL DEFAULT 1", "cloud_photo TEXT NOT NULL DEFAULT ''")
+            .forEach { db.execSQL("ALTER TABLE entries ADD COLUMN $it") }
+        db.execSQL("CREATE TABLE cloud_deletions(id TEXT PRIMARY KEY)")
+        db.rawQuery("SELECT id FROM entries WHERE kind='food'", null).use { c ->
+            while (c.moveToNext()) db.execSQL("UPDATE entries SET cloud_id=?,cloud_generation=1 WHERE id=?", arrayOf<Any>(java.util.UUID.randomUUID().toString(), c.getLong(0)))
+        }
+        db.execSQL("CREATE UNIQUE INDEX cloud_entry_id ON entries(cloud_id) WHERE cloud_id<>''")
     }
     private fun createPhoneSteps(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE phone_step_days(date TEXT PRIMARY KEY, steps INTEGER NOT NULL, updated_at INTEGER NOT NULL)")
@@ -146,10 +158,10 @@ class Store(context: Context) : SQLiteOpenHelper(context, "qingheng.db", null, 8
     private fun createMealTable(db: SQLiteDatabase) { db.execSQL("CREATE TABLE skipped_meals(date TEXT NOT NULL, meal TEXT NOT NULL, PRIMARY KEY(date,meal))") }
     fun entries(date: String? = null): List<Entry> {
         val result = mutableListOf<Entry>()
-        readableDatabase.query("entries", arrayOf("id", "date", "kind", "name", "kcal", "minutes", "protein", "carbs", "fat", "meal", "sodium", "details", "exercise_rate", "exercise_rate_kind", "overlap_steps", "food_portion"), if (date == null) null else "date=?", date?.let { arrayOf(it) }, null, null, "date DESC, id DESC").use { c ->
+        readableDatabase.query("entries", arrayOf("id", "date", "kind", "name", "kcal", "minutes", "protein", "carbs", "fat", "meal", "sodium", "details", "exercise_rate", "exercise_rate_kind", "overlap_steps", "food_portion", "photo"), if (date == null) null else "date=?", date?.let { arrayOf(it) }, null, null, "date DESC, id DESC").use { c ->
             while (c.moveToNext()) result.add(Entry(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getDouble(4), c.getInt(5),
                 if (c.isNull(6)) null else c.getDouble(6), if (c.isNull(7)) null else c.getDouble(7), if (c.isNull(8)) null else c.getDouble(8), c.getString(9), if (c.isNull(10)) null else c.getDouble(10), c.getString(11),
-                if (c.isNull(12)) null else c.getDouble(12), c.getString(13), c.getLong(14), c.getString(15)))
+                if (c.isNull(12)) null else c.getDouble(12), c.getString(13), c.getLong(14), c.getString(15), c.getString(16)))
         }
         return result
     }
@@ -161,13 +173,17 @@ class Store(context: Context) : SQLiteOpenHelper(context, "qingheng.db", null, 8
         values.put("meal", if (e.kind == "food") Meal.from(e.meal).key else "unspecified")
         values.put("details", e.details)
         values.put("food_portion", e.portion)
+        values.put("photo", e.photo)
         if (e.exerciseRate == null) values.putNull("exercise_rate") else values.put("exercise_rate", e.exerciseRate)
         values.put("exercise_rate_kind", e.exerciseRateKind); values.put("overlap_steps", e.overlapSteps)
         val db = writableDatabase
         db.beginTransaction()
         try {
-            if (e.id == 0L) db.insertOrThrow("entries", null, values)
-            else db.update("entries", values, "id=?", arrayOf(e.id.toString()))
+            val id = if (e.id == 0L) {
+                if (e.kind == "food") values.put("cloud_id", java.util.UUID.randomUUID().toString())
+                db.insertOrThrow("entries", null, values)
+            } else { db.update("entries", values, "id=?", arrayOf(e.id.toString())); e.id }
+            if (e.kind == "food") db.execSQL("UPDATE entries SET cloud_dirty=1,cloud_generation=cloud_generation+1 WHERE id=?", arrayOf(id))
             if (e.kind == "food") db.delete("skipped_meals", "date=? AND meal=?", arrayOf(e.date, e.meal))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
@@ -191,7 +207,46 @@ class Store(context: Context) : SQLiteOpenHelper(context, "qingheng.db", null, 8
         } finally { db.endTransaction() }
     }
     fun undoSkip(date: String, meal: Meal) { writableDatabase.delete("skipped_meals", "date=? AND meal=?", arrayOf(date, meal.key)) }
-    fun delete(e: Entry) { writableDatabase.delete("entries", "id=?", arrayOf(e.id.toString())) }
+    fun delete(e: Entry) {
+        val db = writableDatabase; db.beginTransaction()
+        try {
+            if (e.kind == "food") db.execSQL("INSERT OR IGNORE INTO cloud_deletions SELECT cloud_id FROM entries WHERE id=? AND cloud_id<>''", arrayOf(e.id))
+            db.delete("entries", "id=?", arrayOf(e.id.toString())); db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+    fun cloudRows(dirtyOnly: Boolean = false): List<CloudRecord> {
+        val foods = entries().filter { it.kind == "food" }.associateBy { it.id }
+        val result = mutableListOf<CloudRecord>()
+        readableDatabase.rawQuery("SELECT id,cloud_id,cloud_generation,cloud_photo FROM entries WHERE kind='food'${if (dirtyOnly) " AND cloud_dirty=1" else ""}", null).use { c ->
+            while (c.moveToNext()) foods[c.getLong(0)]?.let { result.add(CloudRecord(it, c.getString(1), c.getLong(2), c.getString(3))) }
+        }
+        return result
+    }
+    fun cloudDeletions(): List<String> = readableDatabase.rawQuery("SELECT id FROM cloud_deletions", null).use { c ->
+        buildList { while (c.moveToNext()) add(c.getString(0)) }
+    }
+    fun applyCloud(j: org.json.JSONObject, entry: Entry?, sentGeneration: Long?, sentDelete: Boolean) {
+        val id = j.getString("id"); val db = writableDatabase; db.beginTransaction()
+        try {
+            val pendingDelete = db.rawQuery("SELECT 1 FROM cloud_deletions WHERE id=?", arrayOf(id)).use { it.moveToFirst() }
+            if (pendingDelete) {
+                if (sentDelete && j.getBoolean("deleted")) db.delete("cloud_deletions", "id=?", arrayOf(id))
+                db.setTransactionSuccessful(); return
+            }
+            val old = db.rawQuery("SELECT id,cloud_generation,cloud_dirty FROM entries WHERE cloud_id=?", arrayOf(id)).use { c ->
+                if (c.moveToFirst()) Triple(c.getLong(0), c.getLong(1), c.getInt(2) != 0) else null
+            }
+            if (old != null && old.third && old.second != sentGeneration) { db.setTransactionSuccessful(); return }
+            if (j.getBoolean("deleted")) db.delete("entries", "cloud_id=?", arrayOf(id))
+            else {
+                save(entry!!.copy(id = old?.first ?: 0))
+                val localId = old?.first ?: android.database.DatabaseUtils.longForQuery(db, "SELECT last_insert_rowid()", null)
+                db.execSQL("UPDATE entries SET cloud_id=?,cloud_revision=?,cloud_dirty=0,cloud_photo=? WHERE id=?",
+                    arrayOf(id, j.getLong("revision"), j.optString("photo", ""), localId))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
     fun weights(): List<Weight> {
         val result = mutableListOf<Weight>()
         readableDatabase.rawQuery("SELECT date,kg FROM weights ORDER BY date", null).use { c -> while (c.moveToNext()) result.add(Weight(c.getString(0), c.getDouble(1))) }

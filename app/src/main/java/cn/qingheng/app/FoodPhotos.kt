@@ -57,13 +57,13 @@ object FoodPhotos {
         destination.parentFile!!.mkdirs(); destination.writeBytes(bytes)
         return key
     }
-    fun import(context: Context, uri: Uri): String {
+    fun import(context: Context, uri: Uri, maxDimension: Int = 512): String {
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         (resolver.openInputStream(uri) ?: error("无法打开图片")).use { BitmapFactory.decodeStream(it, null, bounds) }
         require(bounds.outWidth in 1..100000 && bounds.outHeight in 1..100000) { "无法识别图片尺寸" }
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxDimension) sample *= 2
         val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample }) } ?: error("图片格式不支持")
         val orientation = try { resolver.openInputStream(uri)?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL) } } catch (_: Exception) { null }
         val matrix = Matrix().apply { when (orientation) {
@@ -87,29 +87,43 @@ object FoodPhotos {
         return key
     }
 }
-/** Construct during onCreate so registration precedes STARTED. Images are copied, never uploaded. */
+/** Register before STARTED. Copy images locally; CloudSync handles optional meal photo upload. */
 class FoodPhotoPicker(private val activity: ComponentActivity) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var callback: ((String) -> Unit)? = null
+    private var maxDimension = 512
+    private var captureUri: Uri? = null
+    private var captureFile: File? = null
     var busy: Boolean = false
         private set
-    private val launcher = activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    private fun received(uri: Uri?) {
         val chosen = callback; callback = null
         if (uri != null && chosen != null) {
             busy = true
             scope.launch {
-                try { val image = withContext(Dispatchers.IO) { FoodPhotos.import(activity, uri) }; chosen(image) }
+                try { val image = withContext(Dispatchers.IO) { FoodPhotos.import(activity, uri, maxDimension) }; chosen(image) }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { Toast.makeText(activity, "图片读取失败，请换一张图片重试", Toast.LENGTH_LONG).show() }
-                finally { busy = false }
+                finally { busy = false; captureFile?.delete(); captureFile = null; captureUri = null }
             }
-        }
+        } else { captureFile?.delete(); captureFile = null; captureUri = null }
     }
+    private val launcher = activity.registerForActivityResult(ActivityResultContracts.OpenDocument()) { received(it) }
+    private val camera = activity.registerForActivityResult(ActivityResultContracts.TakePicture()) { success -> received(captureUri.takeIf { success }) }
     init { activity.lifecycle.addObserver(LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_DESTROY) { callback = null; scope.cancel() } }) }
-    fun choose(chosen: (String) -> Unit) {
+    fun choose(maxDimension: Int = 512, chosen: (String) -> Unit) {
         if (busy) { Toast.makeText(activity, "图片处理中，请稍候", Toast.LENGTH_SHORT).show(); return }
-        callback = chosen
+        callback = chosen; this.maxDimension = maxDimension
         try { launcher.launch(arrayOf("image/*")) }
         catch (_: android.content.ActivityNotFoundException) { callback = null; Toast.makeText(activity, "设备没有图片选择器", Toast.LENGTH_SHORT).show() }
+    }
+    fun take(chosen: (String) -> Unit) {
+        if (busy) { Toast.makeText(activity, "图片处理中，请稍候", Toast.LENGTH_SHORT).show(); return }
+        callback = chosen; maxDimension = 1600
+        val directory = File(activity.cacheDir, "food-camera").apply { mkdirs() }
+        captureFile = File.createTempFile("meal-", ".jpg", directory)
+        captureUri = androidx.core.content.FileProvider.getUriForFile(activity, "${activity.packageName}.updates", captureFile!!)
+        try { camera.launch(captureUri) }
+        catch (_: android.content.ActivityNotFoundException) { received(null); Toast.makeText(activity, "设备没有可用相机，请从相册选图", Toast.LENGTH_SHORT).show() }
     }
 }

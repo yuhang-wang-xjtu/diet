@@ -3,7 +3,7 @@ package cn.qingheng.app
 data class Entry(val id: Long = 0, val date: String, val kind: String, val name: String, val kcal: Double, val minutes: Int = 0,
     val protein: Double? = null, val carbs: Double? = null, val fat: Double? = null, val meal: String = "unspecified",
     val sodium: Double? = null, val details: String = "", val exerciseRate: Double? = null,
-    val exerciseRateKind: String = "ACTIVE", val overlapSteps: Long = 0, val portion: String = "")
+    val exerciseRateKind: String = "ACTIVE", val overlapSteps: Long = 0, val portion: String = "", val photo: String = "")
 data class Weight(val date: String, val kg: Double)
 data class Totals(val intake: Double, val exercise: Double, val baseline: Double?, val addExercise: Boolean = true) {
     val deficit: Double? get() = baseline?.let { it + (if (addExercise) exercise else 0.0) - intake }

@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
     }
     private val prefs by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
     private val appUpdates by lazy { AppUpdates(this) { render() } }
+    private val foodCloud by lazy { CloudSync(this, store) { if (isForeground) render() } }
     private val baseline get() = if (prefs.contains("baseline")) prefs.getFloat("baseline", 0f).toDouble() else null
     private val automatic get() = prefs.getBoolean("automatic_body", false)
     private fun estimate(target: String = date.toString()) = ProfileMath.estimate(ProfileMath.at(store.profiles(), target), store.weights(), target)
@@ -118,6 +119,7 @@ class MainActivity : ComponentActivity() {
         if (exact != exactWasAllowed) { MealReminders.reschedule(this); exactWasAllowed = exact }
         render()
         appUpdates.resume()
+        foodCloud.sync()
         if (phoneStepsSelected()) {
             if (prefs.getBoolean("phone_steps_enabled", false)) startPhoneStepsService()
             syncSteps(LocalDate.now())
@@ -255,6 +257,7 @@ class MainActivity : ComponentActivity() {
         recordActions.addView(button("＋  记录${meal.label}", true) { quickRecord(meal) }, LinearLayout.LayoutParams(0, dp(52), 1.8f).apply { marginEnd = dp(10) })
         recordActions.addView(button("管理已有菜品") { startActivity(Intent(this, FoodManagerActivity::class.java)) }.apply { textSize = 13f; setPadding(dp(6), 0, dp(6), 0) }, LinearLayout.LayoutParams(0, dp(52), 1.2f))
         body.addView(recordActions)
+        space(body, 10); body.addView(button("同步饮食 / 本次照片") { foodCloud.sync(true) })
         space(body, 24)
         energyHistoryCard()
         val actions = row()
@@ -308,6 +311,7 @@ class MainActivity : ComponentActivity() {
         val item = column().apply { background = shape(bg, 12); setPadding(dp(14), dp(12), dp(14), dp(12)); setOnClickListener { entryDialog(e.kind, e) } }
         val line = row(); line.addView(text(e.name, 15f, bold = true), LinearLayout.LayoutParams(0, -2, 1f)); line.addView(text("${fmt(e.kcal)} kcal", 14f, green, true)); item.addView(line)
         item.addView(text(if (e.kind == "exercise") "${e.minutes} 分钟 · 点击编辑" else "点击编辑或删除", 11f, muted)); parent.addView(item)
+        if (e.kind == "food" && e.photo.isNotBlank()) item.addView(ImageView(this).apply { FoodPhotos.display(this, e.photo) }, LinearLayout.LayoutParams(-1, dp(150)))
         PortionJson.decode(e.portion)?.let {
             val unit = if (it.unit == FoodUnit.PORTIONS) it.unitName else "g"
             val grams = if (it.unit == FoodUnit.PORTIONS) it.unitGrams?.let { g -> "（${FoodValues.f(it.actual * g)}g）" } ?: "" else ""
@@ -520,8 +524,9 @@ class MainActivity : ComponentActivity() {
         space(body, 32)
         val privacy = DesignUi.surface(this, DesignUi.soft, 15, 15)
         privacy.setPadding(dp(15), dp(12), dp(15), dp(17))
-        privacy.addView(DesignUi.text(this, "数据保存在本机", 15f, bold = true, line = 21)); space(privacy, 8)
-        privacy.addView(DesignUi.text(this, "饮食、运动和体重记录保存在本地数据库。", 13f, muted, line = 18)); privacy.minimumHeight = dp(76); body.addView(privacy)
+        privacy.addView(DesignUi.text(this, "本机记录与饮食同步", 15f, bold = true, line = 21)); space(privacy, 8)
+        privacy.addView(DesignUi.text(this, "连接后，饮食和本次照片可同步到个人服务器；运动、体重和步数保存在本机。", 13f, muted, line = 18)); privacy.minimumHeight = dp(76); body.addView(privacy)
+        space(body, 16); foodCloud.settings(body)
         space(body, 39)
         body.addView(button("更多设置 · 提醒 / 步数 / 菜品 / 更新") { showSettingsDetails("更多设置") { settingsContents() } })
     }
@@ -542,7 +547,7 @@ class MainActivity : ComponentActivity() {
         val explanation = card(); explanation.addView(text("缺口如何计算", 19f, bold = true)); space(explanation, 8)
         explanation.addView(text("自动模式：缺口 = 全天总消耗 − 饮食摄入。活动水平包含平时走路和运动，所有运动记录只展示，不再次叠加。\n\n手动模式：缺口 = 日常消耗基准 + 额外运动（含选中的步行）− 摄入。请确保基准不包含另记的活动。正数代表消耗大于摄入；全天完整记录后才有参考意义。", 14f, muted))
         val data = card(); data.addView(text("数据与隐私", 19f, bold = true)); space(data, 8)
-        data.addView(text("无需账号，健康记录保存在本机。仅在你检查更新及下载时访问GitHub，不上传饮食、体重或步数。卸载应用会删除数据。CSV导出包含食物、运动、步数、配方、体重及各项设置。", 13f, muted)); space(data)
+        data.addView(text("记录首先保存在本机。连接whalestuff.site后同步饮食及本次照片，脚本可持凭证读取和修改；运动、体重和步数不上传。卸载应用会删除本机数据。CSV导出包含食物、运动、步数、配方、体重及各项设置。", 13f, muted)); space(data)
         data.addView(button("导出全部记录 · CSV") { startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "text/csv"; putExtra(Intent.EXTRA_TITLE, "轻衡-${LocalDate.now()}.csv") }, 12) })
         data.addView(button("图标素材与许可") { FoodIconPicker.credits(this) })
         val updates = card(); updates.addView(text("应用更新", 19f, bold = true)); space(updates, 8)
@@ -885,14 +890,26 @@ class MainActivity : ComponentActivity() {
             if (existing == null) dialog.updateTitle("记录${if (meal == Meal.UNSPECIFIED) "食物" else meal.label}")
         }
         val foodDetails = food?.details() ?: existing?.details ?: ""
+        var photo = existing?.photo.orEmpty()
+        lateinit var fields: FoodNutritionInput
+        c.addView(text("这一次吃的食物照片", 13f, muted))
+        val photos = row()
+        lateinit var removePhoto: Button
+        fun updatePhoto(key: String) { photo = key; fields.setMealPhoto(photo); removePhoto.visibility = if (photo.isBlank()) View.GONE else View.VISIBLE }
+        removePhoto = button("移除照片") { updatePhoto("") }
+        photos.addView(button("拍摄本次食物") { foodPhotos.take { updatePhoto(it) } }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        photos.addView(button("从相册选图") { foodPhotos.choose(1600) { updatePhoto(it) } }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginStart = dp(8) })
+        c.addView(photos); c.addView(removePhoto); removePhoto.visibility = if (photo.isBlank()) View.GONE else View.VISIBLE
         val initial = existing?.let { FoodInputDraft.fromEntry(it) } ?: food?.let { FoodInputDraft.fromFood(it) }
             ?: FoodInputDraft(FoodInputDraft.DEFAULT_GRAMS, null, null)
-        val fields = FoodNutritionInput(this, c, existing?.name ?: food?.name ?: "", initial, food)
+        fields = FoodNutritionInput(this, c, existing?.name ?: food?.name ?: "", initial, food)
+        fields.setMealPhoto(photo)
         if (existing != null && existing.portion.isBlank()) c.addView(text("旧记录未保存克数，未调整份量时保留原始摄入和重量信息。", 11f, muted))
         if (foodDetails.isNotBlank()) c.addView(text(foodDetails, 11f, muted))
-        if (existing != null) c.addView(button("删除这条食物") { confirmDelete { store.delete(existing); dialog.dismiss(); render() } })
+        if (existing != null) c.addView(button("删除这条食物") { confirmDelete { store.delete(existing); dialog.dismiss(); render(); foodCloud.sync() } })
         if (!fromPicker && existing == null) dialog.navigateBack = { dialog.dismiss(); quickRecord(Meal.entries[mealPicker.selectedItemPosition]) }
         dialog.saveButton!!.setOnClickListener {
+            if (foodPhotos.busy) { Toast.makeText(this, "照片处理中，请稍候再保存", Toast.LENGTH_SHORT).show(); return@setOnClickListener }
             val portion = fields.portion()
             when {
                 fields.name.text.isBlank() || fields.name.text.length > 80 -> fields.name.error = "请输入1–80字的名称"
@@ -903,8 +920,8 @@ class MainActivity : ComponentActivity() {
                     val total = if (untouched) EntryNutrients(existing!!.kcal, existing.protein, existing.carbs, existing.fat, existing.sodium) else portion.values
                     store.save(Entry(id = existing?.id ?: 0, date = targetDate, kind = "food", name = NumberInput.raw(fields.name).trim(), kcal = total.kcal,
                         protein = total.protein, carbs = total.carbs, fat = total.fat, sodium = total.sodium, meal = Meal.entries[mealPicker.selectedItemPosition].key,
-                        details = foodDetails, portion = if (untouched) existing!!.portion else if (keepUnknownWeight) "" else PortionJson.encode(portion)))
-                    MealReminders.resolve(this, targetDate, Meal.entries[mealPicker.selectedItemPosition]); dialog.dismiss(); saved(); render()
+                        details = foodDetails, portion = if (untouched) existing!!.portion else if (keepUnknownWeight) "" else PortionJson.encode(portion), photo = photo))
+                    MealReminders.resolve(this, targetDate, Meal.entries[mealPicker.selectedItemPosition]); dialog.dismiss(); saved(); render(); foodCloud.sync()
                 }
             }
         }; dialog.show(); FormKeyboard(c) { dialog.saveButton.performClick() }
@@ -960,5 +977,5 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "全部记录已导出", Toast.LENGTH_LONG).show()
         } catch (_: Exception) { Toast.makeText(this, "导出失败，请选择可写入的位置重试", Toast.LENGTH_LONG).show() }
     }
-    override fun onDestroy() { stepsScope.cancel(); appUpdates.close(); store.close(); super.onDestroy() }
+    override fun onDestroy() { stepsScope.cancel(); appUpdates.close(); foodCloud.close(); store.close(); super.onDestroy() }
 }

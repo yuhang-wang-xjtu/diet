@@ -15,6 +15,8 @@ class FoodNutritionInput(private val activity: Activity, private val parent: Lin
     val usesPortions get() = unit == FoodUnit.PORTIONS
     private val defaultAmount get() = if (usesPortions) 1.0 else FoodInputDraft.DEFAULT_GRAMS
     private var selectedFood = food
+    private var mealPhoto = ""
+    fun setMealPhoto(key: String) { mealPhoto = key; update() }
     private val unitName get() = original.unitName
     private val header = DesignUi.surface(activity, DesignUi.food, 18, 18).also { parent.addView(it) }
     private val top = DesignUi.row(activity).also { header.addView(it) }
@@ -76,6 +78,12 @@ class FoodNutritionInput(private val activity: Activity, private val parent: Lin
     private val preview = DesignUi.column(activity).also { amountSection.addView(it) }
     private val help = DesignUi.text(activity, "", 12f, DesignUi.muted).also { DesignUi.space(amountSection, 12); amountSection.addView(it) }
     init {
+        picture.setOnClickListener {
+            if (mealPhoto.isNotBlank()) {
+                val image = ImageView(activity).apply { FoodPhotos.display(this, mealPhoto); adjustViewBounds = true }
+                android.app.AlertDialog.Builder(activity).setView(image).setPositiveButton("关闭", null).show()
+            }
+        }
         amountSection.addView(unitToggle)
         referenceFields.visibility = if (referenceOnly || initial.reference == null) android.view.View.VISIBLE else android.view.View.GONE
         fun toggle() {
@@ -157,7 +165,7 @@ class FoodNutritionInput(private val activity: Activity, private val parent: Lin
             else -> "填写参考热量与营养数值   ›"
         }
         val food = selectedFood
-        FoodPhotos.display(picture, food?.image.orEmpty(), food?.let { FoodPhotos.fallback(it) } ?: FoodIcons.categoryKey(FoodCategories.LEGACY))
+        FoodPhotos.display(picture, mealPhoto.ifBlank { food?.image.orEmpty() }, food?.let { FoodPhotos.fallback(it) } ?: FoodIcons.categoryKey(FoodCategories.LEGACY))
         if (referenceOnly) return
         val portion = portion(false)
         val amount = FoodInputDraft.grams(NumberInput.raw(actual), defaultAmount)

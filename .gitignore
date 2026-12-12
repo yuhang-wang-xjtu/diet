@@ -2,3 +2,5 @@
 .kotlin/
 local.properties
 **/build/
+.qingheng/
+**/__pycache__/
